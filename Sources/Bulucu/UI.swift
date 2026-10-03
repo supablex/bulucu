@@ -333,6 +333,33 @@ final class ResultCellView: NSTableCellView {
 /// Görsel PDF önizlemede metin SEÇİLİP doğrudan kopyalanabilsin diye:
 /// ⌘C (Düzenle menüsü) ve sağ tık → "Seçili Metni Kopyala" her durumda çalışır.
 final class CopyablePDFView: PDFView {
+    static let minScale: CGFloat = 0.25
+    static let maxScale: CGFloat = 8
+
+    /// Yakınlaştırır/uzaklaştırır; `anchor` (bu görünümün koordinatlarında,
+    /// genelde fare imleci) altındaki nokta yerinde kalır.
+    func zoom(by factor: CGFloat, at anchor: NSPoint? = nil) {
+        let anchor = anchor ?? NSPoint(x: bounds.midX, y: bounds.midY)
+        let newScale = min(max(scaleFactor * factor, Self.minScale), Self.maxScale)
+        guard abs(newScale - scaleFactor) > 0.0001 else { return }
+        let page = page(for: anchor, nearest: true)
+        let pagePoint = page.map { convert(anchor, to: $0) }
+        autoScales = false
+        scaleFactor = newScale
+        guard let page, let pagePoint,
+              let clip = documentView?.enclosingScrollView?.contentView else { return }
+        layoutDocumentView()
+        let moved = convert(pagePoint, from: page)
+        let a = clip.convert(moved, from: self)
+        let b = clip.convert(anchor, from: self)
+        var origin = clip.bounds.origin
+        origin.x += a.x - b.x
+        origin.y += a.y - b.y
+        origin = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin
+        clip.scroll(to: origin)
+        clip.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
     override func copy(_ sender: Any?) {
         guard let s = currentSelection?.string, !s.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -408,6 +435,13 @@ final class PreviewContainer: NSView {
     private let matchLabel = NSTextField(labelWithString: "")
     private let prevButton = NSButton()
     private let nextButton = NSButton()
+    // Yakınlaştırma: 🔍− | yüzde (tıkla → sığdır) | 🔍+ ; ⌘+tekerlek / sıkıştırma / ⌘+ ⌘− ⌘0
+    private let zoomStack = NSStackView()
+    private let zoomOutButton = NSButton()
+    private let zoomInButton = NSButton()
+    private let zoomResetButton = NSButton()
+    private let zoomLabel = NSButton()
+    private var zoomMonitor: Any?
     private var sourceURL: URL?
     private var pdfMatches: [PDFSelection] = []
     private var matchIndex = 0
@@ -528,6 +562,38 @@ final class PreviewContainer: NSView {
         copyButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(copyButton)
 
+        for (btn, symbol, tip, action) in [
+            (zoomOutButton, "minus.magnifyingglass", "Uzaklaştır (⌘−)", #selector(zoomOut)),
+            (zoomInButton, "plus.magnifyingglass", "Yakınlaştır (⌘+)", #selector(zoomIn)),
+            (zoomResetButton, "arrow.counterclockwise", "İlk boyuta dön (⌘0)", #selector(zoomToFit)),
+        ] {
+            btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            btn.target = self
+            btn.action = action
+            btn.toolTip = tip
+        }
+        zoomLabel.title = "100%"
+        zoomLabel.isBordered = false
+        zoomLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        zoomLabel.contentTintColor = .secondaryLabelColor
+        zoomLabel.target = self
+        zoomLabel.action = #selector(zoomToFit)
+        zoomLabel.toolTip = "Sığdır (⌘0) — ⌘ basılıyken fare tekerleğiyle de yakınlaştırılır"
+        zoomLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        zoomStack.orientation = .horizontal
+        zoomStack.alignment = .centerY
+        zoomStack.spacing = 2
+        zoomStack.addArrangedSubview(zoomOutButton)
+        zoomStack.addArrangedSubview(zoomLabel)
+        zoomStack.addArrangedSubview(zoomInButton)
+        zoomStack.addArrangedSubview(zoomResetButton)
+        zoomStack.setCustomSpacing(6, after: zoomInButton)
+        zoomStack.isHidden = true
+        zoomStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(zoomStack)
+
         contentSeparator.wantsLayer = true
         contentSeparator.layer?.backgroundColor = NSColor.separatorColor.cgColor
         contentSeparator.translatesAutoresizingMaskIntoConstraints = false
@@ -564,6 +630,9 @@ final class PreviewContainer: NSView {
         textView.onCancel = { [weak self] in self?.onCancel?() }
 
         textScroll.documentView = textView
+        textScroll.allowsMagnification = true
+        textScroll.minMagnification = 0.5
+        textScroll.maxMagnification = 4
         textScroll.hasVerticalScroller = true
         textScroll.borderType = .noBorder
         textScroll.drawsBackground = false
@@ -596,6 +665,9 @@ final class PreviewContainer: NSView {
             copyButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             copyButton.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
 
+            zoomStack.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -10),
+            zoomStack.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+
             contentSeparator.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 10),
             contentSeparator.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentSeparator.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -624,9 +696,88 @@ final class PreviewContainer: NSView {
             previewBusy.centerXAnchor.constraint(equalTo: centerXAnchor),
             previewBusy.centerYAnchor.constraint(equalTo: contentSeparator.bottomAnchor, constant: 120),
         ])
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(zoomDidChange), name: .PDFViewScaleChanged, object: pdfView
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(zoomDidChange),
+            name: NSScrollView.didEndLiveMagnifyNotification, object: textScroll
+        )
+        // ⌘+tekerlek ve trackpad sıkıştırması: PDF'in iç kaydırma alanı tekerlek
+        // olaylarını kendisi tükettiği için önizleme düzeyinde yakalanır.
+        zoomMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
+            guard let self, event.window === self.window, !self.isHiddenOrHasHiddenAncestor else { return event }
+            let point = self.convert(event.locationInWindow, from: nil)
+            let overPDF = !self.pdfView.isHidden && self.pdfView.frame.contains(point)
+            let overText = !self.textScroll.isHidden && self.textScroll.frame.contains(point)
+            guard overPDF || overText else { return event }
+            let factor: CGFloat
+            if event.type == .magnify {
+                factor = 1 + event.magnification
+            } else {
+                guard event.modifierFlags.contains(.command) else { return event }
+                var dy = event.scrollingDeltaY
+                if event.isDirectionInvertedFromDevice { dy = -dy }
+                guard dy != 0 else { return nil }
+                factor = exp(dy * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1))
+            }
+            self.zoom(by: factor, atWindowPoint: event.locationInWindow)
+            return nil
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - Zoom
+
+    /// Önizlemede yakınlaştırılabilir bir yüzey (PDF ya da metin) görünüyor mu?
+    var canZoom: Bool {
+        !isHiddenOrHasHiddenAncestor && (!pdfView.isHidden || !textScroll.isHidden)
+    }
+
+    private func zoom(by factor: CGFloat, atWindowPoint windowPoint: NSPoint? = nil) {
+        if !pdfView.isHidden {
+            pdfView.zoom(by: factor, at: windowPoint.map { pdfView.convert($0, from: nil) })
+        } else if !textScroll.isHidden {
+            let target = min(max(textScroll.magnification * factor, textScroll.minMagnification),
+                             textScroll.maxMagnification)
+            let center = windowPoint.map { textView.convert($0, from: nil) }
+                ?? NSPoint(x: textScroll.documentVisibleRect.midX, y: textScroll.documentVisibleRect.midY)
+            textScroll.setMagnification(target, centeredAt: center)
+        }
+        updateZoomUI()
+    }
+
+    @objc func zoomIn() { guard canZoom else { return }; zoom(by: 1.25) }
+    @objc func zoomOut() { guard canZoom else { return }; zoom(by: 0.8) }
+
+    @objc func zoomToFit() {
+        guard canZoom else { return }
+        if !pdfView.isHidden { pdfView.autoScales = true } else { textScroll.magnification = 1 }
+        updateZoomUI()
+    }
+
+    private func resetZoom() {
+        pdfView.autoScales = true
+        textScroll.magnification = 1
+    }
+
+    @objc private func zoomDidChange() { updateZoomUI() }
+
+    private func updateZoomUI() {
+        let pdfShown = !pdfView.isHidden, textShown = !textScroll.isHidden
+        zoomStack.isHidden = modeControl.isHidden || !(pdfShown || textShown)
+        guard !zoomStack.isHidden else { return }
+        let scale = pdfShown ? pdfView.scaleFactor : textScroll.magnification
+        zoomLabel.title = "\(Int((scale * 100).rounded()))%"
+        let minS = pdfShown ? CopyablePDFView.minScale : textScroll.minMagnification
+        let maxS = pdfShown ? CopyablePDFView.maxScale : textScroll.maxMagnification
+        zoomOutButton.isEnabled = scale > minS + 0.001
+        zoomInButton.isEnabled = scale < maxS - 0.001
+        // İlk açılış boyutu: PDF'te pencereye sığdırma, metinde %100
+        zoomResetButton.isEnabled = pdfShown ? !pdfView.autoScales : abs(textScroll.magnification - 1) > 0.001
+    }
 
     func show(_ item: SearchItem?, query: String = "") {
         guard let item else {
@@ -645,6 +796,7 @@ final class PreviewContainer: NSView {
             return
         }
         lastPreviewKey = key
+        resetZoom() // her yeni belge pencereye sığdırılmış açılır
 
         DebugLog.p("preview.show: giriş '\(item.title)' q='\(query)'")
         generation += 1
@@ -675,6 +827,7 @@ final class PreviewContainer: NSView {
             copyableText = info
             copyButton.isHidden = false
             copyButton.isEnabled = true
+            updateZoomUI()
             DebugLog.p("preview.show: bilgi metni gösterildi")
             return
         }
@@ -853,6 +1006,7 @@ final class PreviewContainer: NSView {
             return
         }
         currentItem = PreviewItem(url)
+        pdfView.autoScales = true
         pdfView.document = doc
         surface = .pdf
 
@@ -948,6 +1102,7 @@ final class PreviewContainer: NSView {
             qlView.isHidden = true
             pdfView.isHidden = false
             textScroll.isHidden = true
+            updateZoomUI()
             // Next run loop: layout is ready, jump to the matching page.
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == gen else { return }
@@ -977,6 +1132,7 @@ final class PreviewContainer: NSView {
         pdfView.isHidden = true
         qlView.isHidden = false
         textScroll.isHidden = true
+        updateZoomUI()
     }
 
     func clear() {
@@ -996,6 +1152,7 @@ final class PreviewContainer: NSView {
         textView.string = ""
         previewBusy.isHidden = true
         placeholder.isHidden = false
+        updateZoomUI()
     }
 
     private func showText() {
@@ -1004,6 +1161,7 @@ final class PreviewContainer: NSView {
         pdfView.isHidden = true
         qlView.isHidden = true
         previewBusy.isHidden = true
+        updateZoomUI()
         // Aranan ifadenin konumu görünür kalmalı
         if let ns = pendingTextScroll {
             DispatchQueue.main.async { [weak self] in
@@ -1018,6 +1176,7 @@ final class PreviewContainer: NSView {
         previewBusy.isHidden = (surface != .busy)
         pdfView.isHidden = (surface != .pdf)
         qlView.isHidden = (surface != .ql)
+        updateZoomUI()
     }
 
     @objc private func modeChanged() {

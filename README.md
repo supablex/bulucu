@@ -49,6 +49,12 @@ Electron değildir; tek binary, ~400 KB, Apple Silicon'de native çalışır.
     sayfaya doğrudan atlar**; görseller vb. için sistem QuickLook kullanılır.
     **PDF'de metin seçip doğrudan kopyalanabilir**: metni sürükle-seç → `⌘C`
     ya da sağ tık → **Seçili Metni Kopyala**
+  - **Yakınlaştırma** (Görsel ve Metin modunda): **⌘ + fare tekerleği** imlecin
+    olduğu noktaya yakınlaştırır/uzaklaştırır, trackpad'de **iki parmakla
+    sıkıştırma** da çalışır; üst satırdaki **🔍− · yüzde · 🔍+ · ↺** düğmeleri
+    ve **⌘+ / ⌘− / ⌘0** kısayolları. ↺ (ya da yüzdeye tıklama / ⌘0) belgeyi ilk
+    açıldığı boyuta (pencereye sığdır; metinde %100) döndürür. Her yeni belge
+    ilk boyutunda açılır
   - **Metin**: çıkarılan metin — arama kelimeleri **sarı vurgulu**, görüntüleme
     penceresi **ilk eşleşmenin etrafına** ortalanır ve otomatik kaydırılır;
     seçilebilir, `⌘C` ile kopyalanabilir

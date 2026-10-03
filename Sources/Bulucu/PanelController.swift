@@ -54,9 +54,21 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource,
         // listesi, PDF önizleme, metin, düğmeler) Esc pencereyi kapatır;
         // sadece fareyle başka yere tıklayınca değil.
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53, let self, self.panel.isVisible else { return event }
-            self.hide()
-            return nil // Esc'i yut
+            guard let self, self.panel.isVisible else { return event }
+            if event.keyCode == 53 {
+                self.hide()
+                return nil // Esc'i yut
+            }
+            // ⌘+ / ⌘= / ⌘− / ⌘0 → önizlemeyi yakınlaştır / uzaklaştır / sığdır
+            let mods = event.modifierFlags.intersection([.command, .option, .control])
+            guard mods == .command, self.root.preview.canZoom else { return event }
+            switch event.charactersIgnoringModifiers {
+            case "+", "=": self.root.preview.zoomIn()
+            case "-": self.root.preview.zoomOut()
+            case "0": self.root.preview.zoomToFit()
+            default: return event
+            }
+            return nil
         }
     }
 

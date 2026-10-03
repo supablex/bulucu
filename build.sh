@@ -17,7 +17,10 @@ if [ -f "Resources/AppIcon.icns" ]; then
     cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
 
-codesign --force --sign - "$APP" 2>/dev/null || true
+# Sabit "designated requirement": izinler (Masaüstü erişimi vb.) cdhash'e değil
+# bundle id'ye bağlanır, böylece yeniden derlemelerde kaybolmaz.
+codesign --force --sign - --identifier com.gurayyilmaz.bulucu \
+    -r='designated => identifier "com.gurayyilmaz.bulucu"' "$APP" 2>/dev/null || true
 
 echo "==> Bitti: $PWD/$APP"
 echo "    Kurmak için:   ./build.sh install   (/Applications/Bulucu.app)"
